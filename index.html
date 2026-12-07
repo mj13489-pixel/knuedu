@@ -1,0 +1,923 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>졸업 이수 관리 시스템</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- React & ReactDOM -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <!-- Babel -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- html2canvas -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <!-- Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</head>
+<body class="bg-gray-50 text-gray-800">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useMemo } = React;
+
+    // ======================================================================
+    // [설정] Apps Script 웹 앱 배포 후 받은 URL(…/exec)을 아래에 붙여 넣으세요.
+    // ======================================================================
+    const API_URL = "";
+
+    const YEARS = ["21", "22", "23", "24", "25", "26"];
+    // 학기 칸: 학년마다 1학기 · 여름 계절 · 2학기 · 겨울 계절
+    const SEMESTERS = ["1", "2", "3", "4"].flatMap(y => [`${y}-1`, `${y}-S`, `${y}-2`, `${y}-W`]);
+    const isSeason = (sem) => sem.endsWith("S") || sem.endsWith("W");
+    const semLabel = (sem) => {
+      const [y, t] = sem.split("-");
+      return t === "S" ? `${y}학년 여름 계절학기` : t === "W" ? `${y}학년 겨울 계절학기` : `${y}학년 ${t}학기`;
+    };
+    const SESSION_KEY = "gm_session_v2";
+    const NOTICE_TEXT = "학과 홈페이지에 있는 교육과정을 반영하여 제작한 것입니다. 업로드가 되어 있지 않다면 이전 학번 교육과정이 반영될 수 있으니 주의 바랍니다.";
+
+    // --- [서버 통신] ---
+    const api = async (action, payload = {}) => {
+      const res = await fetch(API_URL, { method: "POST", body: JSON.stringify({ action, ...payload }) });
+      if (!res.ok) throw new Error("서버에 연결할 수 없습니다. (" + res.status + ")");
+      return res.json();
+    };
+
+    // --- [계산 도우미] ---
+    // 학생 학번에 맞는 편성표 학번 고르기: 같은 학번 → 없으면 더 낮은 학번 중 가장 가까운 것 → 그래도 없으면 가장 이른 것
+    const pickCy = (cys, year) => {
+      const list = [...new Set(cys)].map(Number).sort((a, b) => a - b);
+      if (!list.length) return null;
+      const lower = list.filter(c => c <= Number(year));
+      return String(lower.length ? lower[lower.length - 1] : list[0]);
+    };
+
+    const sumCredits = (list, ids) => list.reduce((acc, c) => acc + (ids[c.id] ? c.credits : 0), 0);
+
+    const earnedFor = (area, list, ids) => {
+      if (area === "전공계") return sumCredits(list, ids);
+      if (area === "기본이수과목") return sumCredits(list.filter(c => c.basic), ids);
+      if (area === "교과교육학") return sumCredits(list.filter(c => c.edu), ids);
+      const parts = area.split("+").map(s => s.trim());
+      return sumCredits(list.filter(c => parts.includes(c.type)), ids);
+    };
+
+    const TYPE_STYLE = {
+      "전공기초": "bg-rose-100 text-rose-700", "전공필수": "bg-red-100 text-red-700", "전공핵심": "bg-red-100 text-red-700",
+      "콜라주": "bg-teal-100 text-teal-700", "전공심화": "bg-sky-100 text-sky-700", "전공선택": "bg-blue-100 text-blue-700",
+      "교직이론": "bg-amber-100 text-amber-700", "교직소양": "bg-amber-100 text-amber-700", "교육실습": "bg-amber-100 text-amber-700"
+    };
+    const BAR_COLORS = ["bg-red-500", "bg-blue-500", "bg-teal-500", "bg-sky-500", "bg-indigo-500", "bg-pink-500"];
+    const barColor = (area, i) => area === "기본이수과목" ? "bg-purple-500" : area === "교과교육학" ? "bg-orange-500" : area === "전공계" ? "bg-green-500" : BAR_COLORS[i % BAR_COLORS.length];
+
+    const emptyRecord = () => ({ completed: {}, planned: {}, extras: {}, custom: [] });
+
+    // --- [컴포넌트 영역] ---
+    const NoticeModal = ({ onClose }) => (
+      <div className="fixed inset-0 z-[100] bg-black/40 flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6">
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-11 h-11 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center text-xl flex-shrink-0">
+              <i className="fas fa-triangle-exclamation"></i>
+            </div>
+            <h2 className="text-lg font-bold text-gray-800">이용 전 확인해 주세요</h2>
+          </div>
+          <p className="text-gray-700 leading-relaxed break-keep">{NOTICE_TEXT}</p>
+          <p className="text-xs text-gray-400 mt-3 break-keep">정확한 이수 기준은 학과 교육과정과 학사 안내를 함께 확인하세요.</p>
+          <button onClick={onClose} className="w-full mt-6 bg-green-600 hover:bg-green-700 text-white font-bold py-3 rounded-xl transition-colors">
+            확인했어요
+          </button>
+        </div>
+      </div>
+    );
+
+    const LoginShell = ({ children }) => (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-green-50 to-emerald-100">
+        <div className="bg-white p-8 rounded-2xl shadow-xl w-full max-w-md">
+          <div className="text-center mb-8">
+            <div className="w-16 h-16 bg-green-500 text-white rounded-2xl flex items-center justify-center text-3xl mx-auto mb-4 shadow-lg shadow-green-200">
+              <i className="fas fa-graduation-cap"></i>
+            </div>
+            <h1 className="text-2xl font-bold text-gray-800">졸업 이수 관리</h1>
+            <p className="text-gray-500 mt-2 text-sm">공주대학교 사범대학 전공·복수전공·교직 이수 현황</p>
+          </div>
+          {children}
+        </div>
+      </div>
+    );
+
+    const App = () => {
+      const [catalog, setCatalog] = useState(null);
+      const [loadError, setLoadError] = useState("");
+      const [showNotice, setShowNotice] = useState(true);
+
+      const [session, setSession] = useState(null); // {id, token}
+      const [profile, setProfile] = useState(null); // {id, year, major, double}
+      const [record, setRecord] = useState(emptyRecord());
+      const [ready, setReady] = useState(false);
+      const [saveState, setSaveState] = useState("idle");
+
+      const [authMode, setAuthMode] = useState("login");
+      const [form, setForm] = useState({ id: "", pw: "", pw2: "", year: "25", major: "", double: "없음" });
+      const [authError, setAuthError] = useState("");
+      const [busy, setBusy] = useState(false);
+
+      const [activeTab, setActiveTab] = useState("dashboard");
+      const [filter, setFilter] = useState({ name: "", year: "all", semester: "all", type: "all", status: "all" });
+      const [showSettings, setShowSettings] = useState(false);
+      const [settings, setSettings] = useState({});
+      const [settingsMsg, setSettingsMsg] = useState("");
+      const [customForm, setCustomForm] = useState({ name: "", area: "교직이론", credits: 2 });
+
+      const saveTimer = useRef(null);
+      const skipSave = useRef(true);
+
+      // 편성표·기준 불러오기
+      const loadCatalog = async () => {
+        setLoadError("");
+        if (!API_URL) { setLoadError("setup"); return; }
+        try {
+          const data = await api("catalog");
+          if (!data.ok) throw new Error(data.error);
+          setCatalog(data);
+        } catch (e) { setLoadError(e.message || "불러오기 실패"); }
+      };
+
+      useEffect(() => { loadCatalog(); }, []);
+
+      const departments = useMemo(() => catalog ? [...new Set(catalog.courses.map(c => c.dept))].sort((a, b) => a.localeCompare(b, "ko")) : [], [catalog]);
+
+      useEffect(() => {
+        if (departments.length && !form.major) setForm(f => ({ ...f, major: departments[0] }));
+      }, [departments]);
+
+      // 새로고침해도 로그인 유지
+      useEffect(() => {
+        if (!catalog) return;
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch (e) {}
+        if (!saved) return;
+        setBusy(true);
+        api("session", saved).then(res => {
+          if (res.ok) enter(saved, res.profile, res.record);
+          else localStorage.removeItem(SESSION_KEY);
+        }).catch(() => {}).finally(() => setBusy(false));
+      }, [catalog]);
+
+      const enter = (sess, prof, rec) => {
+        skipSave.current = true;
+        setSession(sess);
+        setProfile(prof);
+        setRecord({ ...emptyRecord(), ...(rec || {}) });
+        setActiveTab("dashboard");
+        setReady(true);
+        try { localStorage.setItem(SESSION_KEY, JSON.stringify(sess)); } catch (e) {}
+      };
+
+      const handleAuth = async (e) => {
+        e.preventDefault();
+        setAuthError("");
+        if (!form.id.trim() || !form.pw) return setAuthError("아이디와 비밀번호를 입력해 주세요.");
+        if (authMode === "signup") {
+          if (form.pw !== form.pw2) return setAuthError("비밀번호 확인이 일치하지 않습니다.");
+          if (!form.major) return setAuthError("주전공을 골라 주세요.");
+        }
+        setBusy(true);
+        try {
+          const res = authMode === "login"
+            ? await api("login", { id: form.id.trim(), pw: form.pw })
+            : await api("signup", { id: form.id.trim(), pw: form.pw, year: form.year, major: form.major, double: form.double });
+          if (!res.ok) { setAuthError(res.error); return; }
+          enter({ id: res.profile.id, token: res.token }, res.profile, res.record);
+          setForm(f => ({ ...f, pw: "", pw2: "" }));
+        } catch (err) {
+          setAuthError(err.message);
+        } finally { setBusy(false); }
+      };
+
+      const logout = () => {
+        clearTimeout(saveTimer.current);
+        try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
+        setReady(false); setSession(null); setProfile(null); setRecord(emptyRecord());
+        setAuthMode("login"); setSaveState("idle");
+      };
+
+      // 자동 저장 (체크·배치·횟수가 바뀌면 0.7초 뒤 서버에 저장)
+      useEffect(() => {
+        if (!ready) return;
+        if (skipSave.current) { skipSave.current = false; return; }
+        setSaveState("saving");
+        clearTimeout(saveTimer.current);
+        saveTimer.current = setTimeout(async () => {
+          try {
+            const res = await api("save", { ...session, data: record });
+            if (res.ok) setSaveState("saved");
+            else { setSaveState("error"); if (res.relogin) { alert(res.error); logout(); } }
+          } catch (e) { setSaveState("error"); }
+        }, 700);
+      }, [record]);
+
+      // ---------------- 계산 ----------------
+      const view = useMemo(() => {
+        if (!catalog || !profile) return null;
+        const { year, major } = profile;
+        const dbl = profile.double && profile.double !== "없음" ? profile.double : null;
+
+        const majorBlock = (dept, kind) => {
+          const deptCourses = catalog.courses.filter(c => c.dept === dept);
+          const cy = pickCy(deptCourses.map(c => c.cy), year);
+          const courses = deptCourses.filter(c => c.cy === cy);
+          const deptReqs = catalog.reqs.filter(r => r.dept === dept && r.kind === kind);
+          const rcy = pickCy(deptReqs.map(r => r.cy), year);
+          const reqs = deptReqs.filter(r => r.cy === rcy);
+          return { dept, kind, cy, courses, reqs };
+        };
+
+        const main = majorBlock(major, dbl ? "주전공(복수전공시)" : "단일전공");
+        const sub = dbl ? majorBlock(dbl, "복수전공") : null;
+
+        // 교직
+        const teachCourses = [
+          ...catalog.teachCourses.filter(t => Number(t.cy || 0) <= Number(year)),
+          ...(record.custom || []).map(c => ({ ...c, isCustom: true }))
+        ];
+        const pickTeach = (dept) => {
+          const rows = catalog.teachReqs.filter(t => t.dept === dept);
+          const cy = pickCy(rows.filter(r => Number(r.cy) <= Number(year)).map(r => r.cy), year);
+          return cy ? rows.filter(r => r.cy === cy) : [];
+        };
+        const teachMap = {};
+        [...pickTeach("전체"), ...pickTeach(major)].forEach(r => { teachMap[r.area] = r; });
+        const teachReqs = Object.values(teachMap);
+        const extras = catalog.extras.filter(x => Number(x.cy || 0) <= Number(year));
+
+        return { main, sub, teachCourses, teachReqs, extras };
+      }, [catalog, profile, record.custom]);
+
+      const completed = record.completed || {};
+      const planned = record.planned || {};
+
+      const toggleCourse = (id) => setRecord(r => ({ ...r, completed: { ...r.completed, [id]: !r.completed[id] } }));
+      const setCoursePlan = (id, sem) => setRecord(r => ({ ...r, planned: { ...r.planned, [id]: sem } }));
+      const setExtra = (id, n) => setRecord(r => ({ ...r, extras: { ...r.extras, [id]: Math.max(0, Math.min(99, Number(n) || 0)) } }));
+
+      const addCustom = (e) => {
+        e.preventDefault();
+        if (!customForm.name.trim()) return;
+        const c = { id: "C-" + Date.now().toString(36), area: customForm.area, name: customForm.name.trim(), credits: Number(customForm.credits) || 0 };
+        setRecord(r => ({ ...r, custom: [...(r.custom || []), c] }));
+        setCustomForm({ ...customForm, name: "" });
+      };
+      const removeCustom = (id) => {
+        if (!confirm("직접 추가한 이 과목을 지울까요?")) return;
+        setRecord(r => ({ ...r, custom: (r.custom || []).filter(c => c.id !== id) }));
+      };
+
+      // --- 드래그 (기존 동작 유지) ---
+      const handleDragStart = (e, id) => { e.dataTransfer.setData("text/plain", id); e.target.style.opacity = "0.4"; };
+      const handleDragEnd = (e) => { e.target.style.opacity = "1"; };
+      const handleDrop = (e, sem) => {
+        e.preventDefault();
+        e.currentTarget.classList.remove("bg-green-50", "border-green-400");
+        const id = e.dataTransfer.getData("text/plain");
+        if (id) setCoursePlan(id, sem);
+      };
+      const handleDragOver = (e) => { e.preventDefault(); e.currentTarget.classList.add("bg-green-50", "border-green-400"); };
+      const handleDragLeave = (e) => { e.currentTarget.classList.remove("bg-green-50", "border-green-400"); };
+
+      const captureDashboard = () => {
+        const target = document.getElementById("dashboard-capture-area");
+        if (!target) return;
+        html2canvas(target, { scale: 2, backgroundColor: "#f9fafb" }).then(canvas => {
+          const link = document.createElement("a");
+          link.download = `수강현황대시보드_${profile.id}.png`;
+          link.href = canvas.toDataURL("image/png");
+          link.click();
+        });
+      };
+
+      const openSettings = () => {
+        setSettings({ year: profile.year, major: profile.major, double: profile.double || "없음", currentPw: "", newPw: "", newPw2: "" });
+        setSettingsMsg(""); setShowSettings(true);
+      };
+      const saveSettings = async (e) => {
+        e.preventDefault();
+        setSettingsMsg("");
+        if (settings.newPw && settings.newPw !== settings.newPw2) return setSettingsMsg("새 비밀번호 확인이 일치하지 않습니다.");
+        setBusy(true);
+        try {
+          const res = await api("updateProfile", { ...session, year: settings.year, major: settings.major,
+            double: settings.double === settings.major ? "없음" : settings.double,
+            currentPw: settings.currentPw, newPw: settings.newPw });
+          if (!res.ok) { setSettingsMsg(res.error); if (res.relogin) logout(); return; }
+          setProfile(res.profile); setShowSettings(false); setActiveTab("dashboard");
+        } catch (err) { setSettingsMsg(err.message); }
+        finally { setBusy(false); }
+      };
+
+      // ---------------- 공통 UI 조각 ----------------
+      const inputCls = "w-full p-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-all outline-none";
+
+      // ---------------- 불러오는 중 / 오류 ----------------
+      if (!catalog) {
+        return (
+          <>
+            {showNotice && <NoticeModal onClose={() => setShowNotice(false)} />}
+            <LoginShell>
+              {loadError === "setup" ? (
+                <div className="text-sm text-gray-600 bg-amber-50 border border-amber-200 rounded-xl p-4 break-keep">
+                  <p className="font-bold text-amber-700 mb-1"><i className="fas fa-plug mr-1"></i>서버 주소가 아직 없어요</p>
+                  HTML 파일 맨 위의 <code className="bg-white px-1 rounded">API_URL</code>에 Apps Script 웹 앱 주소를 넣어 주세요.
+                </div>
+              ) : loadError ? (
+                <div className="text-center">
+                  <p className="text-sm text-red-600 mb-4 break-keep">{loadError}</p>
+                  <button onClick={loadCatalog} className="bg-green-600 hover:bg-green-700 text-white font-bold px-5 py-2.5 rounded-xl">다시 시도</button>
+                </div>
+              ) : (
+                <div className="text-center text-gray-500 py-6"><i className="fas fa-spinner fa-spin text-2xl text-green-500"></i><p className="mt-3 text-sm">교육과정을 불러오는 중…</p></div>
+              )}
+            </LoginShell>
+          </>
+        );
+      }
+
+      // ---------------- 로그인 / 회원가입 ----------------
+      if (!ready) {
+        const isSignup = authMode === "signup";
+        return (
+          <>
+            {showNotice && <NoticeModal onClose={() => setShowNotice(false)} />}
+            <LoginShell>
+              <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl mb-6">
+                {[["login", "로그인"], ["signup", "회원가입"]].map(([m, label]) => (
+                  <button key={m} type="button" onClick={() => { setAuthMode(m); setAuthError(""); }}
+                    className={`py-2 rounded-lg text-sm font-bold transition-colors ${authMode === m ? "bg-white text-green-700 shadow-sm" : "text-gray-500"}`}>{label}</button>
+                ))}
+              </div>
+              <form onSubmit={handleAuth} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-bold text-gray-700 mb-1">아이디</label>
+                  <input type="text" autoComplete="username" value={form.id} onChange={e => setForm({ ...form, id: e.target.value })} placeholder="ex.25새싹" className={inputCls} />
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-gray-700 mb-1">비밀번호</label>
+                  <input type="password" autoComplete={isSignup ? "new-password" : "current-password"} value={form.pw} onChange={e => setForm({ ...form, pw: e.target.value })} placeholder="4자 이상" className={inputCls} />
+                </div>
+                {isSignup && (
+                  <>
+                    <div>
+                      <label className="block text-sm font-bold text-gray-700 mb-1">비밀번호 확인</label>
+                      <input type="password" autoComplete="new-password" value={form.pw2} onChange={e => setForm({ ...form, pw2: e.target.value })} className={inputCls} />
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-sm font-bold text-gray-700 mb-1">입학 학번</label>
+                        <select value={form.year} onChange={e => setForm({ ...form, year: e.target.value })} className={inputCls}>
+                          {YEARS.map(y => <option key={y} value={y}>{y}학번</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-bold text-gray-700 mb-1">주전공</label>
+                        <select value={form.major} onChange={e => setForm({ ...form, major: e.target.value, double: form.double === e.target.value ? "없음" : form.double })} className={inputCls}>
+                          {departments.map(d => <option key={d} value={d}>{d}</option>)}
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-bold text-gray-700 mb-1">복수전공</label>
+                      <select value={form.double} onChange={e => setForm({ ...form, double: e.target.value })} className={inputCls}>
+                        <option value="없음">선택 안함</option>
+                        {departments.filter(d => d !== form.major).map(d => <option key={d} value={d}>{d}</option>)}
+                      </select>
+                    </div>
+                  </>
+                )}
+                {authError && (
+                  <div className="text-sm text-red-600 bg-red-50 border border-red-100 rounded-xl px-3 py-2"><i className="fas fa-circle-exclamation mr-1"></i>{authError}</div>
+                )}
+                <button type="submit" disabled={busy} className="w-full bg-green-600 hover:bg-green-700 disabled:opacity-60 text-white font-bold py-3.5 rounded-xl transition-colors shadow-lg shadow-green-200 mt-2">
+                  {busy ? <i className="fas fa-spinner fa-spin"></i> : isSignup ? <>가입하고 시작하기 <i className="fas fa-arrow-right ml-2"></i></> : <>내 관리함 열기 <i className="fas fa-arrow-right ml-2"></i></>}
+                </button>
+              </form>
+            </LoginShell>
+          </>
+        );
+      }
+
+      if (!view) return null;
+      const { main, sub, teachCourses, teachReqs, extras } = view;
+      const majorTabs = [{ key: "main", block: main }, ...(sub ? [{ key: "sub", block: sub }] : [])];
+
+      // ---------------- 진행 상황 계산 ----------------
+      const statsFor = (block) => {
+        const rows = block.reqs.map((r, i) => ({ ...r, earned: earnedFor(r.area, block.courses, completed), color: barColor(r.area, i) }));
+        const totalRow = rows.find(r => r.area === "전공계");
+        return {
+          rows: rows.filter(r => r.area !== "전공계"),
+          total: totalRow ? { earned: totalRow.earned, req: totalRow.credits } : { earned: sumCredits(block.courses, completed), req: null }
+        };
+      };
+      const teachStats = (() => {
+        const rows = teachReqs.filter(r => r.area !== "교직계").map((r, i) => ({
+          ...r, label: r.area, earned: sumCredits(teachCourses.filter(t => t.area === r.area), completed), color: ["bg-amber-500", "bg-yellow-500", "bg-lime-500"][i % 3]
+        }));
+        const totalRow = teachReqs.find(r => r.area === "교직계");
+        return { rows, total: { earned: sumCredits(teachCourses, completed), req: totalRow ? totalRow.credits : rows.reduce((a, r) => a + r.credits, 0) } };
+      })();
+      const mainStats = statsFor(main);
+      const subStats = sub ? statsFor(sub) : null;
+
+      const shortages = [];
+      const pushShort = (prefix, stats) => {
+        stats.rows.forEach(r => { if (r.earned < r.credits) shortages.push(`${prefix} ${r.label} ${r.credits - r.earned}학점 부족`); });
+        if (stats.total.req && stats.total.earned < stats.total.req) shortages.push(`${prefix} 합계 ${stats.total.req - stats.total.earned}학점 부족`);
+      };
+      pushShort("주전공", mainStats);
+      if (subStats) pushShort("복수전공", subStats);
+      pushShort("교직", teachStats);
+      extras.forEach(x => { const done = (record.extras || {})[x.id] || 0; if (done < x.count) shortages.push(`${x.name} ${x.count - done}회 부족`); });
+
+      const fallbacks = majorTabs.filter(t => t.block.cy && t.block.cy !== profile.year).map(t => t.block);
+
+      // ---------------- 카드 ----------------
+      const renderCourseCard = (c, isPlanView = false) => {
+        const isDone = completed[c.id];
+        const typeLabel = c.type || c.area;
+        return (
+          <div
+            key={c.id}
+            draggable={isPlanView}
+            onDragStart={(e) => handleDragStart(e, c.id)}
+            onDragEnd={handleDragEnd}
+            onClick={() => !isPlanView && toggleCourse(c.id)}
+            className={`relative flex flex-col p-4 rounded-xl border-2 transition-all shadow-sm ${isPlanView ? 'cursor-grab active:cursor-grabbing hover:shadow-md hover:-translate-y-0.5' : 'cursor-pointer hover:shadow-md'} ${isDone && !isPlanView ? 'border-green-500 bg-green-50' : 'border-gray-200 bg-white hover:border-green-300'} ${isPlanView ? 'w-56 flex-shrink-0' : 'w-full'}`}
+          >
+            <div className="flex justify-between items-start mb-2 pointer-events-none">
+              <span className={`text-xs font-bold px-2 py-1 rounded-full ${TYPE_STYLE[typeLabel] || 'bg-gray-100 text-gray-700'}`}>
+                {typeLabel}
+              </span>
+              {!isPlanView && (
+                <div className={`w-6 h-6 rounded-full flex items-center justify-center border-2 ${isDone ? 'bg-green-500 border-green-500 text-white' : 'border-gray-300'}`}>
+                  {isDone && <i className="fas fa-check text-sm"></i>}
+                </div>
+              )}
+              {isPlanView && (
+                <div className="text-gray-400"><i className="fas fa-grip-vertical"></i></div>
+              )}
+            </div>
+
+            <h3 className="font-bold text-gray-800 text-lg leading-tight mb-2 break-keep pointer-events-none">{c.name}</h3>
+
+            <div className="mt-auto pt-3 border-t border-gray-100/50 text-xs text-gray-500 flex flex-wrap gap-2 items-center pointer-events-none mb-2">
+              {c.year ? <span className="bg-gray-100 px-2 py-1 rounded-md whitespace-nowrap">{c.year}학년 {c.sem}학기</span> : null}
+              <span className="bg-gray-100 px-2 py-1 rounded-md whitespace-nowrap">{c.credits}학점</span>
+              {c.prof && <span className="bg-gray-100 px-2 py-1 rounded-md whitespace-nowrap"><i className="fas fa-user-tie mr-1"></i>{c.prof}</span>}
+              {isPlanView && c.deptLabel && <span className="bg-gray-100 px-2 py-1 rounded-md whitespace-nowrap">{c.deptLabel}</span>}
+            </div>
+
+            <div className="flex gap-1 flex-wrap pointer-events-none">
+              {c.basic && <span className="text-[10px] bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded border border-purple-200 whitespace-nowrap">기본이수과목</span>}
+              {c.edu && <span className="text-[10px] bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded border border-orange-200 whitespace-nowrap">교과교육학</span>}
+              {c.isCustom && <span className="text-[10px] bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded border border-gray-200 whitespace-nowrap">직접 추가</span>}
+            </div>
+
+            {isPlanView && (
+              <select
+                className="mt-3 w-full text-xs p-1 border rounded border-gray-300 bg-gray-50 focus:outline-none focus:border-green-500 text-gray-600"
+                value={planned[c.id] || "unassigned"}
+                onChange={(e) => setCoursePlan(c.id, e.target.value)}
+              >
+                <option value="unassigned">미배치 (위로 올리기)</option>
+                {SEMESTERS.map(s => <option key={s} value={s}>{semLabel(s)}</option>)}
+              </select>
+            )}
+          </div>
+        );
+      };
+
+      const renderProgressBar = (label, current, max, colorClass, key) => {
+        const percent = max ? Math.min(100, Math.round((current / max) * 100)) : 0;
+        const done = max && current >= max;
+        return (
+          <div className="mb-4 last:mb-0" key={key || label}>
+            <div className="flex justify-between text-sm font-medium mb-1.5 gap-2">
+              <span className="text-gray-700 break-keep">{label}{done && <i className="fas fa-circle-check text-green-500 ml-1.5"></i>}</span>
+              <span className="text-gray-900 whitespace-nowrap">{current} / {max}학점 <span className="text-gray-400 text-xs ml-1">({percent}%)</span></span>
+            </div>
+            <div className="w-full bg-gray-200 rounded-full h-2.5 overflow-hidden">
+              <div className={`h-2.5 rounded-full ${colorClass} transition-all duration-500`} style={{ width: `${percent}%` }}></div>
+            </div>
+          </div>
+        );
+      };
+
+      const renderSummaryCard = ({ title, subtitle, stats, accent }) => {
+        const half = Math.ceil(stats.rows.length / 2);
+        const pct = stats.total.req ? Math.min(100, Math.round(stats.total.earned / stats.total.req * 100)) : null;
+        return (
+          <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+            <div className="flex justify-between items-end mb-6 border-b pb-4 gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-gray-800 break-keep">{title}</h2>
+                <p className="text-sm text-gray-500 mt-1 break-keep">{subtitle}</p>
+              </div>
+              <div className="text-right flex-shrink-0">
+                <div className="text-sm text-gray-500">총 이수{pct !== null && <span className="ml-1 text-gray-400">({pct}%)</span>}</div>
+                <div className={`text-3xl font-bold ${accent}`}>{stats.total.earned}<span className="text-lg text-gray-400">/{stats.total.req ?? '-'}</span></div>
+              </div>
+            </div>
+            {stats.rows.length === 0 ? (
+              <p className="text-sm text-gray-400">이 학과·학번의 이수 기준이 아직 시트에 없어요.</p>
+            ) : (
+              <div className="grid md:grid-cols-2 gap-x-12 gap-y-4">
+                <div>{stats.rows.slice(0, half).map((r, i) => renderProgressBar(r.label, r.earned, r.credits, r.color, r.area + i))}</div>
+                <div>{stats.rows.slice(half).map((r, i) => renderProgressBar(r.label, r.earned, r.credits, r.color, r.area + 'b' + i))}</div>
+              </div>
+            )}
+          </div>
+        );
+      };
+
+      // ---------------- 화면: 대시보드 ----------------
+      const renderDashboardView = () => (
+        <div className="space-y-6 p-1" id="dashboard-capture-area">
+          {shortages.length > 0 ? (
+            <div className="bg-red-50 border border-red-200 rounded-2xl p-5">
+              <h3 className="font-bold text-red-700 mb-3"><i className="fas fa-bell mr-2"></i>아직 채우지 못한 항목 {shortages.length}개</h3>
+              <div className="flex flex-wrap gap-2">
+                {shortages.map(s => <span key={s} className="text-sm bg-white text-red-700 border border-red-200 px-3 py-1 rounded-full">{s}</span>)}
+              </div>
+            </div>
+          ) : (
+            <div className="bg-green-50 border border-green-200 rounded-2xl p-5 text-green-700 font-bold"><i className="fas fa-circle-check mr-2"></i>모든 기준을 채웠어요! 🎉</div>
+          )}
+
+          {fallbacks.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-800 break-keep">
+              <i className="fas fa-circle-info mr-1"></i>
+              {fallbacks.map(b => `${b.dept} ${profile.year}학번 편성표가 없어 ${b.cy}학번 교육과정을 적용했어요.`).join(" ")}
+            </div>
+          )}
+
+          {renderSummaryCard({ title: `${main.dept} (주전공)`, subtitle: `${profile.year}학번 • ${main.kind} 기준 • ${main.cy}학번 편성표`, stats: mainStats, accent: "text-green-600" })}
+          {sub && renderSummaryCard({ title: `${sub.dept} (복수전공)`, subtitle: `복수전공 기준 • ${sub.cy}학번 편성표`, stats: subStats, accent: "text-indigo-600" })}
+
+          <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+            <div className="flex justify-between items-end mb-6 border-b pb-4 gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-gray-800">교직</h2>
+                <p className="text-sm text-gray-500 mt-1">교직이론 · 교직소양 · 교육실습 · 학점 외 요건</p>
+              </div>
+              <div className="text-right">
+                <div className="text-sm text-gray-500">교직 이수</div>
+                <div className="text-3xl font-bold text-amber-600">{teachStats.total.earned}<span className="text-lg text-gray-400">/{teachStats.total.req}</span></div>
+              </div>
+            </div>
+            <div className="grid md:grid-cols-2 gap-x-12 gap-y-4">
+              <div>{teachStats.rows.map(r => renderProgressBar(r.label, r.earned, r.credits, r.color, r.area))}</div>
+              <div className="space-y-3">
+                {extras.map(x => {
+                  const done = (record.extras || {})[x.id] || 0;
+                  const ok = done >= x.count;
+                  return (
+                    <div key={x.id} className="flex justify-between items-center text-sm">
+                      <span className="text-gray-700 break-keep">{x.name}</span>
+                      <span className={`font-bold whitespace-nowrap px-2 py-0.5 rounded-full text-xs ${ok ? 'bg-green-100 text-green-700' : 'bg-red-50 text-red-600'}`}>
+                        {done}/{x.count}회 {ok ? '완료' : `· ${x.count - done}회 남음`}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+
+      // ---------------- 화면: 전공 수강 체크 ----------------
+      const applyFilter = (list) => list.filter(c => {
+        const matchName = c.name.toLowerCase().includes(filter.name.toLowerCase());
+        const matchYear = filter.year === "all" || String(c.year) === filter.year;
+        const matchSem = filter.semester === "all" || String(c.sem) === filter.semester;
+        const matchType = filter.type === "all" || c.type === filter.type || (filter.type === "기본이수" && c.basic) || (filter.type === "교과교육" && c.edu);
+        const matchStatus = filter.status === "all" || (filter.status === "completed" ? completed[c.id] : !completed[c.id]);
+        return matchName && matchYear && matchSem && matchType && matchStatus;
+      });
+
+      const renderCourseList = (block) => {
+        const types = [...new Set(block.courses.map(c => c.type))];
+        const filtered = applyFilter(block.courses);
+        return (
+          <div className="space-y-4">
+            <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex flex-wrap gap-3 items-center">
+              <div className="flex-1 min-w-[200px] relative">
+                <i className="fas fa-search absolute left-3 top-3 text-gray-400"></i>
+                <input type="text" value={filter.name} placeholder="과목명 검색..." className="w-full pl-9 pr-3 py-2 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none text-sm" onChange={e => setFilter({ ...filter, name: e.target.value })} />
+              </div>
+              <select value={filter.year} className="border rounded-lg px-3 py-2 text-sm bg-gray-50 outline-none focus:border-green-500" onChange={e => setFilter({ ...filter, year: e.target.value })}>
+                <option value="all">전체 학년</option><option value="1">1학년</option><option value="2">2학년</option><option value="3">3학년</option><option value="4">4학년</option>
+              </select>
+              <select value={filter.semester} className="border rounded-lg px-3 py-2 text-sm bg-gray-50 outline-none focus:border-green-500" onChange={e => setFilter({ ...filter, semester: e.target.value })}>
+                <option value="all">전체 학기</option><option value="1">1학기</option><option value="2">2학기</option>
+              </select>
+              <select value={filter.type} className="border rounded-lg px-3 py-2 text-sm bg-gray-50 outline-none focus:border-green-500" onChange={e => setFilter({ ...filter, type: e.target.value })}>
+                <option value="all">구분 전체</option>
+                {types.map(t => <option key={t} value={t}>{t}</option>)}
+                <option value="기본이수">기본이수과목</option><option value="교과교육">교과교육학</option>
+              </select>
+              <select value={filter.status} className="border rounded-lg px-3 py-2 text-sm bg-gray-50 outline-none focus:border-green-500" onChange={e => setFilter({ ...filter, status: e.target.value })}>
+                <option value="all">이수 상태 전체</option><option value="completed">이수 완료</option><option value="uncompleted">미이수</option>
+              </select>
+            </div>
+            <p className="text-xs text-gray-500 px-1">{block.dept} • {block.cy}학번 편성표 • 카드를 누르면 이수 완료로 표시돼요.</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+              {filtered.map(c => renderCourseCard(c, false))}
+            </div>
+            {filtered.length === 0 && (
+              <div className="text-center py-12 text-gray-500 bg-white rounded-xl border border-gray-100">조건에 맞는 과목이 없습니다.</div>
+            )}
+          </div>
+        );
+      };
+
+      // ---------------- 화면: 교직 ----------------
+      const renderTeachView = () => {
+        const areas = [...new Set([...teachReqs.filter(r => r.area !== "교직계").map(r => r.area), ...teachCourses.map(t => t.area)])];
+        return (
+          <div className="space-y-6">
+            <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+              <h2 className="text-xl font-bold text-gray-800 mb-1">학점 외 요건</h2>
+              <p className="text-sm text-gray-500 mb-5">이수한 횟수를 입력하면 완료 여부와 남은 횟수가 표시돼요.</p>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {extras.map(x => {
+                  const done = (record.extras || {})[x.id] || 0;
+                  const ok = done >= x.count;
+                  return (
+                    <div key={x.id} className={`p-4 rounded-xl border-2 ${ok ? 'border-green-500 bg-green-50' : 'border-gray-200 bg-white'}`}>
+                      <div className="flex justify-between items-start gap-2 mb-1">
+                        <h3 className="font-bold text-gray-800 break-keep">{x.name}</h3>
+                        <span className={`text-xs font-bold px-2 py-1 rounded-full whitespace-nowrap ${ok ? 'bg-green-500 text-white' : 'bg-red-100 text-red-600'}`}>{ok ? '완료' : `${x.count - done}회 남음`}</span>
+                      </div>
+                      <p className="text-xs text-gray-500 mb-3 break-keep">{x.note || `${x.count}회 이상`}</p>
+                      <div className="flex items-center gap-2">
+                        <button onClick={() => setExtra(x.id, done - 1)} className="w-9 h-9 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600"><i className="fas fa-minus"></i></button>
+                        <input type="number" min="0" value={done} onChange={e => setExtra(x.id, e.target.value)} className="w-16 text-center border rounded-lg py-1.5 font-bold outline-none focus:ring-2 focus:ring-green-500" />
+                        <button onClick={() => setExtra(x.id, done + 1)} className="w-9 h-9 rounded-lg bg-green-100 hover:bg-green-200 text-green-700"><i className="fas fa-plus"></i></button>
+                        <span className="text-sm text-gray-500 ml-1">/ {x.count}회</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {areas.map(area => {
+              const list = teachCourses.filter(t => t.area === area);
+              const req = teachReqs.find(r => r.area === area);
+              const earned = sumCredits(list, completed);
+              const ok = req && earned >= req.credits;
+              return (
+                <div key={area} className="space-y-3">
+                  <div className="flex items-center justify-between px-1">
+                    <h2 className="text-lg font-bold text-gray-800">{area}</h2>
+                    <span className={`text-sm font-bold px-3 py-1 rounded-full ${ok ? 'bg-green-100 text-green-700' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>
+                      {earned} / {req ? req.credits : '-'}학점 {req && (ok ? '· 기준 충족' : `· ${req.credits - earned}학점 부족`)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                    {list.map(c => (
+                      <div key={c.id} className="relative">
+                        {renderCourseCard({ ...c, type: c.area }, false)}
+                        {c.isCustom && (
+                          <button onClick={() => removeCustom(c.id)} title="삭제" className="absolute bottom-3 right-3 text-gray-300 hover:text-red-500 text-sm"><i className="fas fa-trash"></i></button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+
+            <form onSubmit={addCustom} className="bg-white p-4 rounded-xl shadow-sm border border-dashed border-gray-300 flex flex-wrap gap-3 items-end">
+              <div className="flex-1 min-w-[200px]">
+                <label className="block text-xs font-bold text-gray-500 mb-1">목록에 없는 교직 과목 직접 추가</label>
+                <input value={customForm.name} onChange={e => setCustomForm({ ...customForm, name: e.target.value })} placeholder="과목명" className="w-full px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-green-500" />
+              </div>
+              <select value={customForm.area} onChange={e => setCustomForm({ ...customForm, area: e.target.value })} className="border rounded-lg px-3 py-2 text-sm bg-gray-50 outline-none">
+                {["교직이론", "교직소양", "교육실습"].map(a => <option key={a}>{a}</option>)}
+              </select>
+              <input type="number" min="1" max="6" value={customForm.credits} onChange={e => setCustomForm({ ...customForm, credits: e.target.value })} className="w-20 border rounded-lg px-3 py-2 text-sm outline-none" />
+              <button className="bg-green-600 hover:bg-green-700 text-white text-sm font-bold px-4 py-2 rounded-lg"><i className="fas fa-plus mr-1"></i>추가</button>
+            </form>
+          </div>
+        );
+      };
+
+      // ---------------- 화면: 로드맵 ----------------
+      const renderRoadmapView = () => {
+        const groups = [
+          { key: "main", title: `주전공 · ${main.dept}`, icon: "fa-book", list: main.courses.map(c => ({ ...c, deptLabel: "주전공" })) },
+          ...(sub ? [{ key: "sub", title: `복수전공 · ${sub.dept}`, icon: "fa-book-open", list: sub.courses.map(c => ({ ...c, deptLabel: "복수전공" })) }] : []),
+          { key: "teach", title: "교직", icon: "fa-chalkboard-user", list: teachCourses.map(c => ({ ...c, type: c.area, deptLabel: "교직" })) }
+        ].map(g => ({ ...g, list: g.list.filter(c => !completed[c.id]) }));
+        const allUncompleted = groups.flatMap(g => g.list);
+        const isUnassigned = (c) => !planned[c.id] || planned[c.id] === "unassigned";
+        const unassignedCount = allUncompleted.filter(isUnassigned).length;
+
+        return (
+          <div className="flex flex-col gap-6">
+            <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+              <div className="flex justify-between items-center mb-4 gap-3">
+                <div>
+                  <h2 className="text-xl font-bold text-gray-800">미배치 과목 모음집</h2>
+                  <p className="text-sm text-gray-500 mt-1">카드를 끌어다 원하는 학기에 놓거나, 카드 아래 칸에서 학기를 골라 보세요.</p>
+                </div>
+                <div className="text-sm bg-red-50 text-red-600 px-3 py-1 rounded-full font-bold border border-red-100 whitespace-nowrap">
+                  남은 과목: {unassignedCount}개
+                </div>
+              </div>
+              <div className="space-y-4">
+                {groups.map(g => {
+                  const items = g.list.filter(isUnassigned);
+                  return (
+                    <div key={g.key}>
+                      <div className="flex items-center gap-2 mb-2 px-1">
+                        <i className={`fas ${g.icon} text-green-600 text-sm`}></i>
+                        <h3 className="font-bold text-gray-700 text-sm">{g.title}</h3>
+                        <span className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">{items.length}개</span>
+                      </div>
+                      <div
+                        className="flex gap-4 overflow-x-auto pb-4 pt-2 px-2 border-2 border-dashed border-gray-200 rounded-xl min-h-[150px] bg-gray-50 transition-colors custom-scrollbar"
+                        onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={(e) => handleDrop(e, "unassigned")}
+                      >
+                        {items.length === 0 ? (
+                          <div className="m-auto text-gray-400 text-sm font-medium pointer-events-none">모두 배치했어요 🎉</div>
+                        ) : items.map(c => renderCourseCard(c, true))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              {SEMESTERS.map(sem => {
+                const plans = allUncompleted.filter(c => planned[c.id] === sem);
+                const credits = plans.reduce((acc, c) => acc + c.credits, 0);
+                const season = isSeason(sem);
+                return (
+                  <div key={sem} className={`rounded-xl p-4 border-2 flex flex-col shadow-sm transition-colors ${season ? 'bg-sky-50/60 border-sky-100 border-dashed h-[300px]' : 'bg-white border-gray-100 h-[420px]'}`}
+                    onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={(e) => handleDrop(e, sem)}>
+                    <div className="flex justify-between items-center mb-4 pb-2 border-b border-gray-100 pointer-events-none">
+                      <h3 className={`font-bold ${season ? 'text-sky-700 text-sm' : 'text-gray-700'}`}>
+                        {season && <i className={`fas ${sem.endsWith("S") ? 'fa-sun' : 'fa-snowflake'} mr-1`}></i>}{semLabel(sem)}
+                      </h3>
+                      <span className={`text-xs font-bold px-2 py-1 rounded-full ${season ? 'bg-sky-100 text-sky-700' : 'bg-green-100 text-green-700'}`}>{credits}학점</span>
+                    </div>
+                    <div className="flex flex-col gap-3 overflow-y-auto custom-scrollbar pr-1 flex-1">
+                      {plans.length === 0 ? (
+                        <div className="text-center text-gray-300 text-sm py-12 pointer-events-none">여기로 과목 끌어다 놓기</div>
+                      ) : plans.map(c => renderCourseCard(c, true))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      };
+
+      // ---------------- 설정 ----------------
+      const renderSettings = () => (
+        <div className="fixed inset-0 z-[90] bg-black/40 flex items-center justify-center p-4" onClick={() => setShowSettings(false)}>
+          <form onSubmit={saveSettings} onClick={e => e.stopPropagation()} className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center">
+              <h2 className="text-lg font-bold text-gray-800"><i className="fas fa-gear mr-2 text-gray-400"></i>내 정보 수정</h2>
+              <button type="button" onClick={() => setShowSettings(false)} className="text-gray-400 hover:text-gray-600"><i className="fas fa-xmark text-xl"></i></button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-sm font-bold text-gray-700 mb-1">입학 학번</label>
+                <select value={settings.year} onChange={e => setSettings({ ...settings, year: e.target.value })} className={inputCls}>
+                  {YEARS.map(y => <option key={y} value={y}>{y}학번</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-bold text-gray-700 mb-1">주전공</label>
+                <select value={settings.major} onChange={e => setSettings({ ...settings, major: e.target.value })} className={inputCls}>
+                  {departments.map(d => <option key={d} value={d}>{d}</option>)}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-sm font-bold text-gray-700 mb-1">복수전공</label>
+              <select value={settings.double} onChange={e => setSettings({ ...settings, double: e.target.value })} className={inputCls}>
+                <option value="없음">선택 안함</option>
+                {departments.filter(d => d !== settings.major).map(d => <option key={d} value={d}>{d}</option>)}
+              </select>
+            </div>
+            <div className="border-t pt-4">
+              <p className="text-sm font-bold text-gray-700 mb-2">비밀번호 변경 <span className="font-normal text-gray-400">(바꿀 때만 입력)</span></p>
+              <div className="space-y-2">
+                <input type="password" placeholder="현재 비밀번호" autoComplete="current-password" value={settings.currentPw} onChange={e => setSettings({ ...settings, currentPw: e.target.value })} className={inputCls} />
+                <input type="password" placeholder="새 비밀번호 (4자 이상)" autoComplete="new-password" value={settings.newPw} onChange={e => setSettings({ ...settings, newPw: e.target.value })} className={inputCls} />
+                <input type="password" placeholder="새 비밀번호 확인" autoComplete="new-password" value={settings.newPw2} onChange={e => setSettings({ ...settings, newPw2: e.target.value })} className={inputCls} />
+              </div>
+            </div>
+            {settingsMsg && <div className="text-sm text-red-600 bg-red-50 border border-red-100 rounded-xl px-3 py-2">{settingsMsg}</div>}
+            <p className="text-xs text-gray-400 break-keep">학번·전공을 바꿔도 지금까지 체크한 기록은 지워지지 않아요.</p>
+            <button disabled={busy} className="w-full bg-green-600 hover:bg-green-700 disabled:opacity-60 text-white font-bold py-3 rounded-xl">{busy ? <i className="fas fa-spinner fa-spin"></i> : '저장'}</button>
+          </form>
+        </div>
+      );
+
+      // 편성표 출처 (시트 데이터 기준 자동 생성)
+      const sources = departments.map(d => {
+        const cys = [...new Set(catalog.courses.filter(c => c.dept === d).map(c => c.cy))].sort();
+        return `${d}: ${cys.map(c => c + "학번").join(" · ")} 교육과정 편성표`;
+      });
+
+      const tabBtn = (key, label) => (
+        <button key={key} onClick={() => setActiveTab(key)} className={`px-4 py-2 rounded-t-lg font-bold text-sm whitespace-nowrap transition-colors ${activeTab === key ? 'bg-green-50 text-green-700 border-b-2 border-green-600' : 'text-gray-500 hover:bg-gray-50'}`}>{label}</button>
+      );
+
+      const saveBadge = {
+        idle: null,
+        saving: <span className="text-xs text-gray-400"><i className="fas fa-spinner fa-spin mr-1"></i>저장 중</span>,
+        saved: <span className="text-xs text-green-600"><i className="fas fa-cloud mr-1"></i>저장됨</span>,
+        error: <span className="text-xs text-red-500"><i className="fas fa-triangle-exclamation mr-1"></i>저장 실패 · 다시 시도해 주세요</span>
+      }[saveState];
+
+      return (
+        <div className="min-h-screen flex flex-col">
+          {showNotice && <NoticeModal onClose={() => setShowNotice(false)} />}
+          {showSettings && renderSettings()}
+          <header className="bg-white shadow-sm sticky top-0 z-50">
+            <div className="max-w-7xl mx-auto px-4 py-4 flex flex-col sm:flex-row justify-between items-center gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-green-500 text-white rounded-lg flex items-center justify-center text-xl shadow-md">
+                  <i className="fas fa-graduation-cap"></i>
+                </div>
+                <div>
+                  <h1 className="text-xl font-bold text-gray-800">졸업 이수 관리 {saveBadge && <span className="ml-2 font-normal">{saveBadge}</span>}</h1>
+                  <p className="text-xs text-gray-500">{profile.id}님의 공간 • {profile.year}학번 • {profile.major} {sub ? `• 복수전공: ${sub.dept}` : '• 단일전공'}</p>
+                </div>
+              </div>
+              <div className="flex gap-2 w-full sm:w-auto">
+                <button onClick={openSettings} className="text-sm bg-gray-100 hover:bg-gray-200 text-gray-600 px-3 py-2 rounded-lg font-medium transition-colors flex-1 sm:flex-none">
+                  <i className="fas fa-gear mr-1"></i>설정
+                </button>
+                <button onClick={logout} className="text-sm bg-gray-100 hover:bg-gray-200 text-gray-600 px-3 py-2 rounded-lg font-medium transition-colors flex-1 sm:flex-none">
+                  <i className="fas fa-sign-out-alt mr-1"></i>로그아웃
+                </button>
+                {activeTab === 'dashboard' && (
+                  <button onClick={captureDashboard} className="text-sm bg-blue-50 hover:bg-blue-100 text-blue-600 px-3 py-2 rounded-lg font-medium transition-colors border border-blue-200 flex-1 sm:flex-none">
+                    <i className="fas fa-camera mr-1"></i>대시보드 캡처
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="max-w-7xl mx-auto px-4 flex gap-1 overflow-x-auto pb-2 custom-scrollbar">
+              {tabBtn('dashboard', '요약 대시보드')}
+              {tabBtn('main', `${main.dept} 수강체크`)}
+              {sub && tabBtn('sub', `${sub.dept} 수강체크`)}
+              {tabBtn('teach', '교직 이수')}
+              {tabBtn('roadmap', '학기별 로드맵 (시뮬레이터)')}
+            </div>
+          </header>
+
+          <main className="flex-1 max-w-7xl mx-auto w-full px-4 py-6">
+            {activeTab === 'dashboard' && renderDashboardView()}
+            {activeTab === 'main' && renderCourseList(main)}
+            {activeTab === 'sub' && sub && renderCourseList(sub)}
+            {activeTab === 'teach' && renderTeachView()}
+            {activeTab === 'roadmap' && renderRoadmapView()}
+          </main>
+
+          <footer className="mt-auto bg-gray-800 text-gray-300 py-6 text-xs leading-relaxed w-full">
+            <div className="max-w-7xl mx-auto px-4 break-keep">
+              <p className="font-bold text-gray-100 mb-2">본 웹은 학과 홈페이지에 게시된 교육과정을 반영했습니다. 해당 학번 편성표가 없으면 이전 학번 교육과정이 적용됩니다.</p>
+              <ul className="space-y-1 opacity-80">
+                {sources.map(s => <li key={s}>{s}</li>)}
+              </ul>
+            </div>
+          </footer>
+        </div>
+      );
+    };
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+
+  <style>
+    .custom-scrollbar::-webkit-scrollbar { height: 6px; width: 6px; }
+    .custom-scrollbar::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 6px; }
+    .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 6px; }
+    .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  </style>
+</body>
+</html>
