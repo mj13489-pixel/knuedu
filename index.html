@@ -25,7 +25,7 @@
     // ======================================================================
     // [설정] Apps Script 웹 앱 배포 후 받은 URL(…/exec)을 아래에 붙여 넣으세요.
     // ======================================================================
-    const API_URL = "https://script.google.com/macros/s/AKfycbwJ_FALPKiZez3-fPmhLumBgi5VpEgojXHsgpeha_A-ePLsSqehNlkaxy8K6mUHAM6H/exec";
+    const API_URL = "";
 
     const YEARS = ["21", "22", "23", "24", "25", "26"];
     // 학기 칸: 학년마다 1학기 · 여름 계절 · 2학기 · 겨울 계절
@@ -72,7 +72,7 @@
     const BAR_COLORS = ["bg-red-500", "bg-blue-500", "bg-teal-500", "bg-sky-500", "bg-indigo-500", "bg-pink-500"];
     const barColor = (area, i) => area === "기본이수과목" ? "bg-purple-500" : area === "교과교육학" ? "bg-orange-500" : area === "전공계" ? "bg-green-500" : BAR_COLORS[i % BAR_COLORS.length];
 
-    const emptyRecord = () => ({ completed: {}, planned: {}, extras: {}, custom: [] });
+    const emptyRecord = () => ({ completed: {}, planned: {}, extras: {} });
 
     // --- [컴포넌트 영역] ---
     const NoticeModal = ({ onClose }) => (
@@ -129,7 +129,6 @@
       const [showSettings, setShowSettings] = useState(false);
       const [settings, setSettings] = useState({});
       const [settingsMsg, setSettingsMsg] = useState("");
-      const [customForm, setCustomForm] = useState({ name: "", area: "교직이론", credits: 2 });
 
       const saveTimer = useRef(null);
       const skipSave = useRef(true);
@@ -241,10 +240,7 @@
         const sub = dbl ? majorBlock(dbl, "복수전공") : null;
 
         // 교직
-        const teachCourses = [
-          ...catalog.teachCourses.filter(t => Number(t.cy || 0) <= Number(year)),
-          ...(record.custom || []).map(c => ({ ...c, isCustom: true }))
-        ];
+        const teachCourses = catalog.teachCourses.filter(t => Number(t.cy || 0) <= Number(year));
         const pickTeach = (dept) => {
           const rows = catalog.teachReqs.filter(t => t.dept === dept);
           const cy = pickCy(rows.filter(r => Number(r.cy) <= Number(year)).map(r => r.cy), year);
@@ -256,7 +252,7 @@
         const extras = catalog.extras.filter(x => Number(x.cy || 0) <= Number(year));
 
         return { main, sub, teachCourses, teachReqs, extras };
-      }, [catalog, profile, record.custom]);
+      }, [catalog, profile]);
 
       const completed = record.completed || {};
       const planned = record.planned || {};
@@ -268,18 +264,6 @@
         setCoursePlan(c.id, "unassigned");
       };
       const setExtra = (id, n) => setRecord(r => ({ ...r, extras: { ...r.extras, [id]: Math.max(0, Math.min(99, Number(n) || 0)) } }));
-
-      const addCustom = (e) => {
-        e.preventDefault();
-        if (!customForm.name.trim()) return;
-        const c = { id: "C-" + Date.now().toString(36), area: customForm.area, name: customForm.name.trim(), credits: Number(customForm.credits) || 0 };
-        setRecord(r => ({ ...r, custom: [...(r.custom || []), c] }));
-        setCustomForm({ ...customForm, name: "" });
-      };
-      const removeCustom = (id) => {
-        if (!confirm("직접 추가한 이 과목을 지울까요?")) return;
-        setRecord(r => ({ ...r, custom: (r.custom || []).filter(c => c.id !== id) }));
-      };
 
       // --- 드래그 (기존 동작 유지) ---
       const handleDragStart = (e, id) => { e.dataTransfer.setData("text/plain", id); e.target.style.opacity = "0.4"; };
@@ -502,7 +486,6 @@
             <div className="flex gap-1 flex-wrap pointer-events-none">
               {c.basic && <span className="text-[10px] bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded border border-purple-200 whitespace-nowrap">기본이수과목</span>}
               {c.edu && <span className="text-[10px] bg-orange-100 text-orange-700 px-1.5 py-0.5 rounded border border-orange-200 whitespace-nowrap">교과교육학</span>}
-              {c.isCustom && <span className="text-[10px] bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded border border-gray-200 whitespace-nowrap">직접 추가</span>}
             </div>
 
             {isPlanView && (
@@ -709,30 +692,12 @@
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                    {list.map(c => (
-                      <div key={c.id} className="relative">
-                        {renderCourseCard({ ...c, type: c.area }, false)}
-                        {c.isCustom && (
-                          <button onClick={() => removeCustom(c.id)} title="삭제" className="absolute bottom-3 right-3 text-gray-300 hover:text-red-500 text-sm"><i className="fas fa-trash"></i></button>
-                        )}
-                      </div>
-                    ))}
+                    {list.map(c => renderCourseCard({ ...c, type: c.area }, false))}
                   </div>
                 </div>
               );
             })}
 
-            <form onSubmit={addCustom} className="bg-white p-4 rounded-xl shadow-sm border border-dashed border-gray-300 flex flex-wrap gap-3 items-end">
-              <div className="flex-1 min-w-[200px]">
-                <label className="block text-xs font-bold text-gray-500 mb-1">목록에 없는 교직 과목 직접 추가</label>
-                <input value={customForm.name} onChange={e => setCustomForm({ ...customForm, name: e.target.value })} placeholder="과목명" className="w-full px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-green-500" />
-              </div>
-              <select value={customForm.area} onChange={e => setCustomForm({ ...customForm, area: e.target.value })} className="border rounded-lg px-3 py-2 text-sm bg-gray-50 outline-none">
-                {["교직이론", "교직소양", "교육실습"].map(a => <option key={a}>{a}</option>)}
-              </select>
-              <input type="number" min="1" max="6" value={customForm.credits} onChange={e => setCustomForm({ ...customForm, credits: e.target.value })} className="w-20 border rounded-lg px-3 py-2 text-sm outline-none" />
-              <button className="bg-green-600 hover:bg-green-700 text-white text-sm font-bold px-4 py-2 rounded-lg"><i className="fas fa-plus mr-1"></i>추가</button>
-            </form>
           </div>
         );
       };
