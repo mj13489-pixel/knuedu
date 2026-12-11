@@ -25,7 +25,7 @@
     // ======================================================================
     // [설정] Apps Script 웹 앱 배포 후 받은 URL(…/exec)을 아래에 붙여 넣으세요.
     // ======================================================================
-    const API_URL = "https://script.google.com/macros/s/AKfycbwJ_FALPKiZez3-fPmhLumBgi5VpEgojXHsgpeha_A-ePLsSqehNlkaxy8K6mUHAM6H/exec";
+    const API_URL = "";
 
     const YEARS = ["21", "22", "23", "24", "25", "26"];
     // 학기 칸: 학년마다 1학기 · 여름 계절 · 2학기 · 겨울 계절
@@ -250,7 +250,7 @@
                 ? { ...r, credits: r.credits + collageCredits, label: `${r.label} (+콜라주 대체 ${collageCredits})` } : r);
             }
           }
-          return { dept, kind, cy, courses, reqs, hasCollage, collageOff };
+          return { dept, kind, cy, courses, allCourses, reqs, hasCollage, collageOff };
         };
 
         const main = majorBlock(major, dbl ? "주전공(복수전공시)" : "단일전공");
@@ -270,6 +270,34 @@
 
         return { main, sub, teachCourses, teachReqs, extras };
       }, [catalog, profile, record.collageOff]);
+
+      // 편성표가 바뀌어(예전 학번 편성표 추가, 학번·전공 변경) 체크해 둔 과목ID가 지금 화면에 없으면
+      // 같은 학과에서 이름이 같은 과목으로 체크·학기 배치를 옮겨 줌
+      useEffect(() => {
+        if (!view || !catalog) return;
+        const norm = (n) => String(n).replace(/\s+/g, "");
+        const current = [
+          ...view.main.allCourses, ...(view.sub ? view.sub.allCourses : []), ...view.teachCourses
+        ];
+        const currentIds = new Set(current.map(c => c.id));
+        const byId = {};
+        catalog.courses.forEach(c => { byId[c.id] = c; });
+        const findTarget = (old) => current.find(c => c.dept === old.dept && norm(c.name) === norm(old.name));
+        const comp = { ...(record.completed || {}) };
+        const plan = { ...(record.planned || {}) };
+        let changed = false;
+        Object.keys(comp).forEach(id => {
+          if (!comp[id] || currentIds.has(id) || !byId[id]) return;
+          const t = findTarget(byId[id]);
+          if (t && !comp[t.id]) { comp[t.id] = true; delete comp[id]; changed = true; }
+        });
+        Object.keys(plan).forEach(id => {
+          if (!plan[id] || plan[id] === "unassigned" || currentIds.has(id) || !byId[id]) return;
+          const t = findTarget(byId[id]);
+          if (t && (!plan[t.id] || plan[t.id] === "unassigned")) { plan[t.id] = plan[id]; delete plan[id]; changed = true; }
+        });
+        if (changed) setRecord(r => ({ ...r, completed: comp, planned: plan }));
+      }, [view]);
 
       const completed = record.completed || {};
       const planned = record.planned || {};
