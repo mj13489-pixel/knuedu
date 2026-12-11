@@ -25,7 +25,7 @@
     // ======================================================================
     // [설정] Apps Script 웹 앱 배포 후 받은 URL(…/exec)을 아래에 붙여 넣으세요.
     // ======================================================================
-    const API_URL = "https://script.google.com/macros/s/AKfycbwJ_FALPKiZez3-fPmhLumBgi5VpEgojXHsgpeha_A-ePLsSqehNlkaxy8K6mUHAM6H/exec";
+    const API_URL = "";
 
     const YEARS = ["21", "22", "23", "24", "25", "26"];
     // 학기 칸: 학년마다 1학기 · 여름 계절 · 2학기 · 겨울 계절
@@ -36,6 +36,7 @@
       return t === "S" ? `${y}학년 여름 계절학기` : t === "W" ? `${y}학년 겨울 계절학기` : `${y}학년 ${t}학기`;
     };
     const SESSION_KEY = "gm_session_v2";
+    const CONTACT_EMAIL = "mj13489@gmail.com";
     const NOTICE_TEXT = "학과 홈페이지에 있는 교육과정을 반영하여 제작한 것입니다. 업로드가 되어 있지 않다면 이전 학번 교육과정이 반영될 수 있으니 주의 바랍니다.";
 
     // --- [서버 통신] ---
@@ -86,6 +87,7 @@
           </div>
           <p className="text-gray-700 leading-relaxed break-keep">{NOTICE_TEXT}</p>
           <p className="text-xs text-gray-400 mt-3 break-keep">정확한 이수 기준은 학과 교육과정과 학사 안내를 함께 확인하세요.</p>
+        <p className="text-xs text-gray-500 mt-2 break-keep"><i className="fas fa-envelope mr-1"></i>과목·학점 오류를 발견하면 <a href={`mailto:${CONTACT_EMAIL}`} className="text-green-700 underline">{CONTACT_EMAIL}</a>로 메일 남겨 주세요.</p>
           <button onClick={onClose} className="w-full mt-6 bg-green-600 hover:bg-green-700 text-white font-bold py-3 rounded-xl transition-colors">
             확인했어요
           </button>
@@ -894,10 +896,10 @@
       );
 
       // 편성표 출처 (시트 데이터 기준 자동 생성)
-      const sources = departments.map(d => {
-        const cys = [...new Set(catalog.courses.filter(c => c.dept === d).map(c => c.cy))].sort();
-        return `${d}: ${cys.map(c => c + "학번").join(" · ")} 교육과정 편성표`;
-      });
+      const sources = departments.map(d => ({
+        dept: d,
+        years: [...new Set(catalog.courses.filter(c => c.dept === d).map(c => c.cy))].sort().join("·")
+      }));
 
       const tabBtn = (key, label) => (
         <button key={key} onClick={() => setActiveTab(key)} className={`px-4 py-2 rounded-t-lg font-bold text-sm whitespace-nowrap transition-colors ${activeTab === key ? 'bg-green-50 text-green-700 border-b-2 border-green-600' : 'text-gray-500 hover:bg-gray-50'}`}>{label}</button>
@@ -959,8 +961,12 @@
           <footer className="mt-auto bg-gray-800 text-gray-300 py-6 text-xs leading-relaxed w-full">
             <div className="max-w-7xl mx-auto px-4 break-keep">
               <p className="font-bold text-gray-100 mb-2">본 웹은 학과 홈페이지에 게시된 교육과정을 반영했습니다. 해당 학번 편성표가 없으면 이전 학번 교육과정이 적용됩니다.</p>
-              <ul className="space-y-1 opacity-80">
-                {sources.map(s => <li key={s}>{s}</li>)}
+              <p className="mb-3 text-gray-200">
+                <i className="fas fa-envelope mr-1"></i>과목명·학점·이수 기준에 오류가 있으면 <a href={`mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent("[졸업 이수 관리] 오류 제보")}`} className="underline text-green-300">{CONTACT_EMAIL}</a>로 메일 남겨 주세요. (학과·학번·과목명을 함께 적어 주시면 빨리 고칠 수 있어요.)
+              </p>
+              <p className="text-gray-400 mb-1">반영된 편성표 (학번)</p>
+              <ul className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-x-4 gap-y-1 opacity-80">
+                {sources.map(s => <li key={s.dept} className="whitespace-nowrap">{s.dept} <span className="text-gray-400">{s.years}</span></li>)}
               </ul>
             </div>
           </footer>
