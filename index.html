@@ -25,7 +25,7 @@
     // ======================================================================
     // [설정] Apps Script 웹 앱 배포 후 받은 URL(…/exec)을 아래에 붙여 넣으세요.
     // ======================================================================
-    const API_URL = "https://script.google.com/macros/s/AKfycbwJ_FALPKiZez3-fPmhLumBgi5VpEgojXHsgpeha_A-ePLsSqehNlkaxy8K6mUHAM6H/exec";
+    const API_URL = "";
 
     const YEARS = ["21", "22", "23", "24", "25", "26"];
     // 학기 칸: 학년마다 1학기 · 여름 계절 · 2학기 · 겨울 계절
@@ -231,11 +231,26 @@
         const majorBlock = (dept, kind) => {
           const deptCourses = catalog.courses.filter(c => c.dept === dept);
           const cy = pickCy(deptCourses.map(c => c.cy), year);
-          const courses = deptCourses.filter(c => c.cy === cy);
+          const allCourses = deptCourses.filter(c => c.cy === cy);
           const deptReqs = catalog.reqs.filter(r => r.dept === dept && r.kind === kind);
           const rcy = pickCy(deptReqs.map(r => r.cy), year);
-          const reqs = deptReqs.filter(r => r.cy === rcy);
-          return { dept, kind, cy, courses, reqs };
+          let reqs = deptReqs.filter(r => r.cy === rcy);
+
+          // 콜라주: 편성표에 있어도 개설되지 않으면 폐지 → 콜라주 대신 전공선택 3학점
+          const hasCollage = allCourses.some(c => c.type === "콜라주") || reqs.some(r => r.area === "콜라주");
+          const collageOff = hasCollage && !!(record.collageOff || {})[dept];
+          const courses = collageOff ? allCourses.filter(c => c.type !== "콜라주") : allCourses;
+          if (collageOff) {
+            const collageCredits = (reqs.find(r => r.area === "콜라주") || {}).credits || 3;
+            reqs = reqs.filter(r => r.area !== "콜라주");
+            // 콜라주를 포함한 묶음 기준(최소전공인정 등)이 없으면 전공핵심(선택) 기준에 3학점을 더함
+            const covered = reqs.some(r => r.area.includes("콜라주"));
+            if (!covered) {
+              reqs = reqs.map(r => r.area === "전공핵심"
+                ? { ...r, credits: r.credits + collageCredits, label: `${r.label} (+콜라주 대체 ${collageCredits})` } : r);
+            }
+          }
+          return { dept, kind, cy, courses, reqs, hasCollage, collageOff };
         };
 
         const main = majorBlock(major, dbl ? "주전공(복수전공시)" : "단일전공");
@@ -254,7 +269,7 @@
         const extras = catalog.extras.filter(x => Number(x.cy || 0) <= Number(year));
 
         return { main, sub, teachCourses, teachReqs, extras };
-      }, [catalog, profile]);
+      }, [catalog, profile, record.collageOff]);
 
       const completed = record.completed || {};
       const planned = record.planned || {};
@@ -265,6 +280,7 @@
         if (!confirm(`'${c.name}' 과목을 ${semLabel(planned[c.id])}에서 삭제하시겠습니까?\n(삭제한 과목은 미배치 과목 모음집으로 돌아가요.)`)) return;
         setCoursePlan(c.id, "unassigned");
       };
+      const setCollageOff = (dept, off) => setRecord(r => ({ ...r, collageOff: { ...(r.collageOff || {}), [dept]: off } }));
       const setExtra = (id, n) => setRecord(r => ({ ...r, extras: { ...r.extras, [id]: Math.max(0, Math.min(99, Number(n) || 0)) } }));
 
       // --- 드래그 (기존 동작 유지) ---
@@ -568,8 +584,8 @@
             </div>
           )}
 
-          {renderSummaryCard({ title: `${main.dept} (주전공)`, subtitle: `${profile.year}학번 • ${main.kind} 기준 • ${main.cy}학번 편성표`, stats: mainStats, accent: "text-green-600" })}
-          {sub && renderSummaryCard({ title: `${sub.dept} (복수전공)`, subtitle: `복수전공 기준 • ${sub.cy}학번 편성표`, stats: subStats, accent: "text-indigo-600" })}
+          {renderSummaryCard({ title: `${main.dept} (주전공)`, subtitle: `${profile.year}학번 • ${main.kind} 기준 • ${main.cy}학번 편성표${main.collageOff ? " • 콜라주 폐지(전공선택 대체)" : ""}`, stats: mainStats, accent: "text-green-600" })}
+          {sub && renderSummaryCard({ title: `${sub.dept} (복수전공)`, subtitle: `복수전공 기준 • ${sub.cy}학번 편성표${sub.collageOff ? " • 콜라주 폐지(전공선택 대체)" : ""}`, stats: subStats, accent: "text-indigo-600" })}
 
           <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
             <div className="flex justify-between items-end mb-6 border-b pb-4 gap-4">
@@ -638,6 +654,22 @@
                 <option value="all">이수 상태 전체</option><option value="completed">이수 완료</option><option value="uncompleted">미이수</option>
               </select>
             </div>
+            {block.hasCollage && (
+              <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex flex-wrap items-center justify-between gap-3">
+                <div className="break-keep">
+                  <p className="text-sm font-bold text-gray-800"><i className="fas fa-puzzle-piece text-teal-500 mr-1.5"></i>{block.dept} 콜라주</p>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    {block.collageOff
+                      ? "폐지로 설정됨 · 콜라주 과목은 숨기고, 대신 전공선택 3학점을 더 들어야 하는 것으로 계산해요."
+                      : "편성표에 콜라주가 있어도 개설되지 않으면 폐지로 바꿔 주세요. 폐지되면 전공선택 3학점으로 대체돼요."}
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 bg-gray-100 p-1 rounded-xl flex-shrink-0">
+                  <button type="button" onClick={() => setCollageOff(block.dept, false)} className={`px-4 py-1.5 rounded-lg text-sm font-bold transition-colors ${!block.collageOff ? 'bg-white text-teal-700 shadow-sm' : 'text-gray-500'}`}>운영 중</button>
+                  <button type="button" onClick={() => setCollageOff(block.dept, true)} className={`px-4 py-1.5 rounded-lg text-sm font-bold transition-colors ${block.collageOff ? 'bg-white text-red-600 shadow-sm' : 'text-gray-500'}`}>폐지됨</button>
+                </div>
+              </div>
+            )}
             <p className="text-xs text-gray-500 px-1">{block.dept} • {block.cy}학번 편성표 • 카드를 누르면 이수 완료로 표시돼요.</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               {filtered.map(c => renderCourseCard(c, false))}
