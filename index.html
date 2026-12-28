@@ -148,7 +148,13 @@
 
       useEffect(() => { loadCatalog(); }, []);
 
-      const departments = useMemo(() => catalog ? [...new Set(catalog.courses.map(c => c.dept))].sort((a, b) => a.localeCompare(b, "ko")) : [], [catalog]);
+      // 학과 목록: 가나다순, 단 복수전공 기준이 없는 주전공 전용 학과(식품공학과(교직이수생) 등)는 맨 아래
+      const departments = useMemo(() => {
+        if (!catalog) return [];
+        const majorOnly = (d) => !catalog.reqs.some(r => r.dept === d && r.kind === "복수전공");
+        return [...new Set(catalog.courses.map(c => c.dept))]
+          .sort((a, b) => (majorOnly(a) - majorOnly(b)) || a.localeCompare(b, "ko"));
+      }, [catalog]);
       // 복수전공으로 고를 수 있는 학과: 시트에 '복수전공' 기준이 있는 학과만 (식품공학과(교직이수생) 같은 주전공 전용 학과 제외)
       const doubleDepartments = useMemo(() => catalog ? departments.filter(d => catalog.reqs.some(r => r.dept === d && r.kind === "복수전공")) : [], [catalog, departments]);
 
