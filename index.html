@@ -25,9 +25,9 @@
     // ======================================================================
     // [설정] Apps Script 웹 앱 배포 후 받은 URL(…/exec)을 아래에 붙여 넣으세요.
     // ======================================================================
-    const API_URL = "https://script.google.com/macros/s/AKfycbwJ_FALPKiZez3-fPmhLumBgi5VpEgojXHsgpeha_A-ePLsSqehNlkaxy8K6mUHAM6H/exec";
+    const API_URL = "";
 
-    const YEARS = ["21", "22", "23", "24", "25", "26"];
+    const YEARS = ["21", "22", "23", "24", "25", "26", "27"];
     // 학기 칸: 학년마다 1학기 · 여름 계절 · 2학기 · 겨울 계절
     const SEMESTERS = ["1", "2", "3", "4"].flatMap(y => [`${y}-1`, `${y}-S`, `${y}-2`, `${y}-W`]);
     const isSeason = (sem) => sem.endsWith("S") || sem.endsWith("W");
@@ -149,6 +149,8 @@
       useEffect(() => { loadCatalog(); }, []);
 
       const departments = useMemo(() => catalog ? [...new Set(catalog.courses.map(c => c.dept))].sort((a, b) => a.localeCompare(b, "ko")) : [], [catalog]);
+      // 복수전공으로 고를 수 있는 학과: 시트에 '복수전공' 기준이 있는 학과만 (식품공학과(교직이수생) 같은 주전공 전용 학과 제외)
+      const doubleDepartments = useMemo(() => catalog ? departments.filter(d => catalog.reqs.some(r => r.dept === d && r.kind === "복수전공")) : [], [catalog, departments]);
 
       useEffect(() => {
         if (departments.length && !form.major) setForm(f => ({ ...f, major: departments[0] }));
@@ -266,7 +268,12 @@
         const teachMap = {};
         [...pickTeach("전체"), ...pickTeach(major)].forEach(r => { teachMap[r.area] = r; });
         const teachReqs = Object.values(teachMap);
-        const extras = catalog.extras.filter(x => Number(x.cy || 0) <= Number(year));
+        // 학점 외 요건: '전체' 공통 + 내 주전공 학과 행이 있으면 같은 항목ID를 덮어씀
+        const extraMap = {};
+        const extraRows = catalog.extras.filter(x => Number(x.cy || 0) <= Number(year));
+        extraRows.filter(x => !x.dept || x.dept === "전체").forEach(x => { extraMap[x.id] = x; });
+        extraRows.filter(x => x.dept === major).forEach(x => { extraMap[x.id] = x; });
+        const extras = Object.values(extraMap);
 
         return { main, sub, teachCourses, teachReqs, extras };
       }, [catalog, profile, record.collageOff]);
@@ -431,7 +438,7 @@
                       <label className="block text-sm font-bold text-gray-700 mb-1">복수전공</label>
                       <select value={form.double} onChange={e => setForm({ ...form, double: e.target.value })} className={inputCls}>
                         <option value="없음">선택 안함</option>
-                        {departments.filter(d => d !== form.major).map(d => <option key={d} value={d}>{d}</option>)}
+                        {doubleDepartments.filter(d => d !== form.major).map(d => <option key={d} value={d}>{d}</option>)}
                       </select>
                     </div>
                   </>
@@ -944,7 +951,7 @@
               <label className="block text-sm font-bold text-gray-700 mb-1">복수전공</label>
               <select value={settings.double} onChange={e => setSettings({ ...settings, double: e.target.value })} className={inputCls}>
                 <option value="없음">선택 안함</option>
-                {departments.filter(d => d !== settings.major).map(d => <option key={d} value={d}>{d}</option>)}
+                {doubleDepartments.filter(d => d !== settings.major).map(d => <option key={d} value={d}>{d}</option>)}
               </select>
             </div>
             <div className="border-t pt-4">
